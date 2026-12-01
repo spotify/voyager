@@ -389,3 +389,15 @@ def test_accuracy_for_inner_product():
     neighbors, distances = index.query(query, k=3, query_ef=10)
     assert neighbors[0] == np.argmax(expected_distances)
     assert abs(distances[0] - (1.0 - np.amax(expected_distances))) < 0.01
+
+
+@pytest.mark.parametrize("num_dimensions", [0, -1])
+def test_non_positive_num_dimensions_is_rejected(num_dimensions):
+    with pytest.raises(ValueError, match="num_dimensions"):
+        voyager.Index(voyager.Space.Euclidean, num_dimensions=num_dimensions)
+
+
+@pytest.mark.parametrize("M", [0, 1])
+def test_too_small_M_is_rejected(M):
+    with pytest.raises(ValueError, match="M must be at least 2"):
+        voyager.Index(voyager.Space.Euclidean, num_dimensions=4, M=M)
