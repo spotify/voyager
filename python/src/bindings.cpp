@@ -907,6 +907,15 @@ Use the ``len`` operator to call this method::
          const size_t M, const size_t ef_construction, const size_t random_seed,
          const size_t max_elements,
          const StorageDataType storageDataType) -> std::shared_ptr<Index> {
+        if (num_dimensions <= 0) {
+          throw std::invalid_argument(
+              "num_dimensions must be a positive integer, got " +
+              std::to_string(num_dimensions) + ".");
+        }
+        if (M < 2) {
+          throw std::invalid_argument("M must be at least 2, got " +
+                                      std::to_string(M) + ".");
+        }
         nb::gil_scoped_release release;
         switch (storageDataType) {
         case StorageDataType::E4M3:
