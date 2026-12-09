@@ -389,3 +389,59 @@ def test_accuracy_for_inner_product():
     neighbors, distances = index.query(query, k=3, query_ef=10)
     assert neighbors[0] == np.argmax(expected_distances)
     assert abs(distances[0] - (1.0 - np.amax(expected_distances))) < 0.01
+
+
+def _strided_view(input_data: np.ndarray) -> np.ndarray:
+    # A structured array puts an int64 "id" field between each vector so
+    # data["vec"] is a view where the rows are not next to each other in memory
+    structured = np.zeros(
+        len(input_data),
+        dtype=[("id", np.int64), ("vec", np.float32, input_data.shape[1])],
+    )
+    structured["vec"] = input_data
+    view = structured["vec"]
+    assert not view.flags["C_CONTIGUOUS"]
+    return view
+
+
+@pytest.mark.parametrize("num_dimensions,num_elements", [(4, 100), (128, 300)])
+@pytest.mark.parametrize("space", [voyager.Space.Euclidean, voyager.Space.InnerProduct])
+def test_add_items_non_contiguous(num_dimensions: int, num_elements: int, space: voyager.Space):
+    np.random.seed(123)
+    input_data = np.random.random((num_elements, num_dimensions)).astype(np.float32) * 2 - 1
+    index = voyager.Index(space=space, num_dimensions=num_dimensions)
+
+    labels = index.add_items(_strided_view(input_data))
+
+    np.testing.assert_equal(index.get_vectors(labels), input_data)
+
+
+@pytest.mark.parametrize("num_dimensions,num_elements", [(4, 100), (128, 300)])
+@pytest.mark.parametrize("space", [voyager.Space.Euclidean, voyager.Space.Cosine])
+def test_query_non_contiguous(num_dimensions: int, num_elements: int, space: voyager.Space):
+    np.random.seed(123)
+    input_data = np.random.random((num_elements, num_dimensions)).astype(np.float32) * 2 - 1
+    index = voyager.Index(space=space, num_dimensions=num_dimensions, ef_construction=num_elements)
+    index.ef = num_elements
+    labels = index.add_items(input_data, num_threads=1)
+
+    expected_labels, expected_distances = index.query(input_data, k=1)
+    actual_labels, actual_distances = index.query(_strided_view(input_data), k=1)
+
+    np.testing.assert_equal(actual_labels, expected_labels)
+    np.testing.assert_allclose(actual_distances, expected_distances)
+    np.testing.assert_equal(actual_labels[:, 0], labels)
+
+
+@pytest.mark.parametrize("space", [voyager.Space.Euclidean, voyager.Space.InnerProduct])
+def test_add_item_non_contiguous(space: voyager.Space):
+    np.random.seed(123)
+    input_data = np.random.random((10, 16)).astype(np.float32) * 2 - 1
+    # rows of a column major array are strided 1-d views
+    fortran_data = np.asfortranarray(input_data)
+    index = voyager.Index(space=space, num_dimensions=16)
+
+    for row in fortran_data:
+        assert not row.flags["C_CONTIGUOUS"]
+        label = index.add_item(row)
+        np.testing.assert_equal(index.get_vector(label), input_data[label])
