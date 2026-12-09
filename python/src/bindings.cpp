@@ -62,7 +62,34 @@ NDArray<T, Dims> pyArrayToNDArray(nb::ndarray<T> &input) {
   const T *inputPtr = static_cast<const T *>(input.data());
   {
     nb::gil_scoped_release release;
-    std::copy(inputPtr, inputPtr + output.data.size(), output.data.begin());
+
+    // nanobind strides are in elements not bytes so the array is only packed
+    // if each dimension's stride equals the product of the dimensions after it
+    bool isContiguous = true;
+    int64_t expectedStride = 1;
+    for (int i = Dims - 1; i >= 0; i--) {
+      if (shape[i] > 1 && input.stride(i) != expectedStride) {
+        isContiguous = false;
+        break;
+      }
+      expectedStride *= shape[i];
+    }
+
+    if (isContiguous) {
+      std::copy(inputPtr, inputPtr + output.data.size(), output.data.begin());
+    } else {
+      // views like a field of a structured array aren't packed so find
+      // each element through the strides instead of reading memory in order
+      for (size_t flatIndex = 0; flatIndex < output.data.size(); flatIndex++) {
+        size_t remaining = flatIndex;
+        int64_t offset = 0;
+        for (int i = Dims - 1; i >= 0; i--) {
+          offset += (int64_t)(remaining % shape[i]) * input.stride(i);
+          remaining /= shape[i];
+        }
+        output.data[flatIndex] = inputPtr[offset];
+      }
+    }
   }
 
   return output;
@@ -101,7 +128,16 @@ template <typename T> std::vector<T> pyArrayToVector(nb::ndarray<T> &input) {
   const T *inputPtr = static_cast<const T *>(input.data());
   {
     nb::gil_scoped_release release;
-    std::copy(inputPtr, inputPtr + output.size(), output.begin());
+
+    // nanobind strides are in elements not bytes
+    int64_t stride = input.stride(0);
+    if (stride == 1 || output.size() <= 1) {
+      std::copy(inputPtr, inputPtr + output.size(), output.begin());
+    } else {
+      for (size_t i = 0; i < output.size(); i++) {
+        output[i] = inputPtr[(int64_t)i * stride];
+      }
+    }
   }
 
   return output;
