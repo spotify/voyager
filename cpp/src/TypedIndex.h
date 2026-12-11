@@ -265,10 +265,10 @@ public:
     std::vector<data_t> b(actualDimensions);
 
     if (useOrderPreservingTransform) {
-      size_t dotFactorA = getDotFactorAndUpdateNorm(_a.data());
-      _a.push_back(dotFactorA);
-      size_t dotFactorB = getDotFactorAndUpdateNorm(_b.data());
-      _b.push_back(dotFactorB);
+      // Like a query, neither vector is being stored, so the extra dimension is
+      // 0; this leaves the inner product undistorted and max_norm unchanged.
+      _a.push_back(0.0f);
+      _b.push_back(0.0f);
     }
 
     if (normalize) {
