@@ -83,3 +83,15 @@ def test_distance(dimensions: int, space: Space, storage_data_type: StorageDataT
     assert (
         np.abs(actual - expected) < tolerance
     ), f"Expected {space.name} distance between {a} and {b} to be {expected}, but was {actual}"
+
+
+def test_inner_product_distance_ignores_indexed_vectors():
+    index = Index(space=Space.InnerProduct, num_dimensions=3)
+    index.add_items(np.array([[10, 0, 0], [0, 5, 0]], dtype=np.float32))
+    a = np.array([1, 2, 3], dtype=np.float32)
+    b = np.array([3, 2, 1], dtype=np.float32)
+
+    assert index.get_distance(a, b) == pytest.approx(inner_product_distance(a, b))
+    # get_distance must not alter how subsequent queries see the index:
+    index.get_distance(100 * a, 100 * b)
+    assert index.get_distance(a, b) == pytest.approx(inner_product_distance(a, b))
