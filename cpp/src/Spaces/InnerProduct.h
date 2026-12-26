@@ -79,108 +79,154 @@ static dist_t InnerProductAtLeast(const data_t *__restrict pVect1,
   return res;
 }
 
+#if defined(USE_SSE)
+static inline float ip_hsum_ps_sse(__m128 v) {
+  __m128 shuf = _mm_movehl_ps(v, v);
+  __m128 sums = _mm_add_ps(v, shuf);
+  shuf = _mm_shuffle_ps(sums, sums, 1);
+  return _mm_cvtss_f32(_mm_add_ss(sums, shuf));
+}
+#endif
+
+#if defined(USE_AVX)
+static inline float ip_hsum_ps_avx(__m256 v) {
+  __m128 lo = _mm256_castps256_ps128(v);
+  __m128 hi = _mm256_extractf128_ps(v, 1);
+  return ip_hsum_ps_sse(_mm_add_ps(lo, hi));
+}
+#endif
+
 #if defined(USE_AVX)
 
 // Favor using AVX if available.
 static float InnerProductSIMD4Ext(const float *pVect1, const float *pVect2,
                                   const size_t qty) {
-  float PORTABLE_ALIGN32 TmpRes[8];
+  size_t qty32 = qty >> 5;
+  size_t qty16 = qty >> 4;
+  size_t qty4 = qty >> 2;
 
-  size_t qty16 = qty / 16;
-  size_t qty4 = qty / 4;
+  const float *pEnd32 = pVect1 + (qty32 << 5);
+  const float *pEnd16 = pVect1 + (qty16 << 4);
+  const float *pEnd4 = pVect1 + (qty4 << 2);
 
-  const float *pEnd1 = pVect1 + 16 * qty16;
-  const float *pEnd2 = pVect1 + 4 * qty4;
+  __m256 sum0 = _mm256_setzero_ps();
+  __m256 sum1 = _mm256_setzero_ps();
+  __m256 sum2 = _mm256_setzero_ps();
+  __m256 sum3 = _mm256_setzero_ps();
 
-  __m256 sum256 = _mm256_set1_ps(0);
-
-  while (pVect1 < pEnd1) {
-    //_mm_prefetch((char*)(pVect2 + 16), _MM_HINT_T0);
-
-    __m256 v1 = _mm256_loadu_ps(pVect1);
-    pVect1 += 8;
-    __m256 v2 = _mm256_loadu_ps(pVect2);
-    pVect2 += 8;
-    sum256 = _mm256_add_ps(sum256, _mm256_mul_ps(v1, v2));
-
-    v1 = _mm256_loadu_ps(pVect1);
-    pVect1 += 8;
-    v2 = _mm256_loadu_ps(pVect2);
-    pVect2 += 8;
-    sum256 = _mm256_add_ps(sum256, _mm256_mul_ps(v1, v2));
+  while (pVect1 < pEnd32) {
+#if defined(__FMA__)
+    sum0 =
+        _mm256_fmadd_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2), sum0);
+    sum1 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 8),
+                           _mm256_loadu_ps(pVect2 + 8), sum1);
+    sum2 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 16),
+                           _mm256_loadu_ps(pVect2 + 16), sum2);
+    sum3 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 24),
+                           _mm256_loadu_ps(pVect2 + 24), sum3);
+#else
+    sum0 = _mm256_add_ps(
+        sum0, _mm256_mul_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2)));
+    sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 8),
+                                             _mm256_loadu_ps(pVect2 + 8)));
+    sum2 = _mm256_add_ps(sum2, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 16),
+                                             _mm256_loadu_ps(pVect2 + 16)));
+    sum3 = _mm256_add_ps(sum3, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 24),
+                                             _mm256_loadu_ps(pVect2 + 24)));
+#endif
+    pVect1 += 32;
+    pVect2 += 32;
   }
 
-  __m128 v1, v2;
-  __m128 sum_prod = _mm_add_ps(_mm256_extractf128_ps(sum256, 0),
+  if (pVect1 < pEnd16) {
+#if defined(__FMA__)
+    sum0 =
+        _mm256_fmadd_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2), sum0);
+    sum1 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 8),
+                           _mm256_loadu_ps(pVect2 + 8), sum1);
+#else
+    sum0 = _mm256_add_ps(
+        sum0, _mm256_mul_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2)));
+    sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 8),
+                                             _mm256_loadu_ps(pVect2 + 8)));
+#endif
+    pVect1 += 16;
+    pVect2 += 16;
+  }
+
+  __m256 sum256 =
+      _mm256_add_ps(_mm256_add_ps(sum0, sum1), _mm256_add_ps(sum2, sum3));
+  __m128 sum_prod = _mm_add_ps(_mm256_castps256_ps128(sum256),
                                _mm256_extractf128_ps(sum256, 1));
 
-  while (pVect1 < pEnd2) {
-    v1 = _mm_loadu_ps(pVect1);
+  while (pVect1 < pEnd4) {
+    __m128 v1 = _mm_loadu_ps(pVect1);
+    __m128 v2 = _mm_loadu_ps(pVect2);
     pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
     pVect2 += 4;
+#if defined(__FMA__)
+    sum_prod = _mm_fmadd_ps(v1, v2, sum_prod);
+#else
     sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
+#endif
   }
 
-  _mm_store_ps(TmpRes, sum_prod);
-  float sum = TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3];
-  ;
-  return 1.0f - sum;
+  return 1.0f - ip_hsum_ps_sse(sum_prod);
 }
 
 #elif defined(USE_SSE)
 
 static float InnerProductSIMD4Ext(const float *pVect1, const float *pVect2,
                                   const size_t qty) {
-  float PORTABLE_ALIGN32 TmpRes[8];
+  size_t qty16 = qty >> 4;
+  size_t qty4 = qty >> 2;
 
-  size_t qty16 = qty / 16;
-  size_t qty4 = qty / 4;
+  const float *pEnd16 = pVect1 + (qty16 << 4);
+  const float *pEnd4 = pVect1 + (qty4 << 2);
 
-  const float *pEnd1 = pVect1 + 16 * qty16;
-  const float *pEnd2 = pVect1 + 4 * qty4;
+  __m128 sum0 = _mm_setzero_ps();
+  __m128 sum1 = _mm_setzero_ps();
+  __m128 sum2 = _mm_setzero_ps();
+  __m128 sum3 = _mm_setzero_ps();
 
-  __m128 v1, v2;
-  __m128 sum_prod = _mm_set1_ps(0);
-
-  while (pVect1 < pEnd1) {
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
-
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
-
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
-
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
+  while (pVect1 < pEnd16) {
+#if defined(__FMA__)
+    sum0 = _mm_fmadd_ps(_mm_loadu_ps(pVect1), _mm_loadu_ps(pVect2), sum0);
+    sum1 =
+        _mm_fmadd_ps(_mm_loadu_ps(pVect1 + 4), _mm_loadu_ps(pVect2 + 4), sum1);
+    sum2 =
+        _mm_fmadd_ps(_mm_loadu_ps(pVect1 + 8), _mm_loadu_ps(pVect2 + 8), sum2);
+    sum3 = _mm_fmadd_ps(_mm_loadu_ps(pVect1 + 12), _mm_loadu_ps(pVect2 + 12),
+                        sum3);
+#else
+    sum0 = _mm_add_ps(sum0,
+                      _mm_mul_ps(_mm_loadu_ps(pVect1), _mm_loadu_ps(pVect2)));
+    sum1 = _mm_add_ps(
+        sum1, _mm_mul_ps(_mm_loadu_ps(pVect1 + 4), _mm_loadu_ps(pVect2 + 4)));
+    sum2 = _mm_add_ps(
+        sum2, _mm_mul_ps(_mm_loadu_ps(pVect1 + 8), _mm_loadu_ps(pVect2 + 8)));
+    sum3 = _mm_add_ps(
+        sum3, _mm_mul_ps(_mm_loadu_ps(pVect1 + 12), _mm_loadu_ps(pVect2 + 12)));
+#endif
+    pVect1 += 16;
+    pVect2 += 16;
   }
 
-  while (pVect1 < pEnd2) {
-    v1 = _mm_loadu_ps(pVect1);
+  __m128 sum_prod = _mm_add_ps(_mm_add_ps(sum0, sum1), _mm_add_ps(sum2, sum3));
+
+  while (pVect1 < pEnd4) {
+    __m128 v1 = _mm_loadu_ps(pVect1);
+    __m128 v2 = _mm_loadu_ps(pVect2);
     pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
     pVect2 += 4;
+#if defined(__FMA__)
+    sum_prod = _mm_fmadd_ps(v1, v2, sum_prod);
+#else
     sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
+#endif
   }
 
-  _mm_store_ps(TmpRes, sum_prod);
-  float sum = TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3];
-
-  return 1.0f - sum;
+  return 1.0f - ip_hsum_ps_sse(sum_prod);
 }
 
 #elif defined(USE_NEON)
@@ -239,109 +285,137 @@ static float InnerProductSIMD4Ext(const float *pVect1, const float *pVect2,
 
 static float InnerProductSIMD16Ext(const float *pVect1, const float *pVect2,
                                    const size_t qty) {
-  float PORTABLE_ALIGN64 TmpRes[16];
+  size_t qty64 = qty >> 6;
+  size_t qty16 = qty >> 4;
 
-  size_t qty16 = qty / 16;
+  const float *pEnd64 = pVect1 + (qty64 << 6);
+  const float *pEnd16 = pVect1 + (qty16 << 4);
 
-  const float *pEnd1 = pVect1 + 16 * qty16;
+  __m512 sum0 = _mm512_setzero_ps();
+  __m512 sum1 = _mm512_setzero_ps();
+  __m512 sum2 = _mm512_setzero_ps();
+  __m512 sum3 = _mm512_setzero_ps();
 
-  __m512 sum512 = _mm512_set1_ps(0);
-
-  while (pVect1 < pEnd1) {
-    //_mm_prefetch((char*)(pVect2 + 16), _MM_HINT_T0);
-
-    __m512 v1 = _mm512_loadu_ps(pVect1);
-    pVect1 += 16;
-    __m512 v2 = _mm512_loadu_ps(pVect2);
-    pVect2 += 16;
-    sum512 = _mm512_add_ps(sum512, _mm512_mul_ps(v1, v2));
+  while (pVect1 < pEnd64) {
+    sum0 =
+        _mm512_fmadd_ps(_mm512_loadu_ps(pVect1), _mm512_loadu_ps(pVect2), sum0);
+    sum1 = _mm512_fmadd_ps(_mm512_loadu_ps(pVect1 + 16),
+                           _mm512_loadu_ps(pVect2 + 16), sum1);
+    sum2 = _mm512_fmadd_ps(_mm512_loadu_ps(pVect1 + 32),
+                           _mm512_loadu_ps(pVect2 + 32), sum2);
+    sum3 = _mm512_fmadd_ps(_mm512_loadu_ps(pVect1 + 48),
+                           _mm512_loadu_ps(pVect2 + 48), sum3);
+    pVect1 += 64;
+    pVect2 += 64;
   }
 
-  _mm512_store_ps(TmpRes, sum512);
-  float sum = TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3] + TmpRes[4] +
-              TmpRes[5] + TmpRes[6] + TmpRes[7] + TmpRes[8] + TmpRes[9] +
-              TmpRes[10] + TmpRes[11] + TmpRes[12] + TmpRes[13] + TmpRes[14] +
-              TmpRes[15];
+  while (pVect1 < pEnd16) {
+    sum0 =
+        _mm512_fmadd_ps(_mm512_loadu_ps(pVect1), _mm512_loadu_ps(pVect2), sum0);
+    pVect1 += 16;
+    pVect2 += 16;
+  }
 
-  return 1.0f - sum;
+  __m512 sum512 =
+      _mm512_add_ps(_mm512_add_ps(sum0, sum1), _mm512_add_ps(sum2, sum3));
+  return 1.0f - _mm512_reduce_add_ps(sum512);
 }
 
 #elif defined(USE_AVX)
 
 static float InnerProductSIMD16Ext(const float *pVect1, const float *pVect2,
                                    const size_t qty) {
-  float PORTABLE_ALIGN32 TmpRes[8];
+  size_t qty32 = qty >> 5;
+  size_t qty16 = qty >> 4;
 
-  size_t qty16 = qty / 16;
+  const float *pEnd32 = pVect1 + (qty32 << 5);
+  const float *pEnd16 = pVect1 + (qty16 << 4);
 
-  const float *pEnd1 = pVect1 + 16 * qty16;
+  __m256 sum0 = _mm256_setzero_ps();
+  __m256 sum1 = _mm256_setzero_ps();
+  __m256 sum2 = _mm256_setzero_ps();
+  __m256 sum3 = _mm256_setzero_ps();
 
-  __m256 sum256 = _mm256_set1_ps(0);
-
-  while (pVect1 < pEnd1) {
-    //_mm_prefetch((char*)(pVect2 + 16), _MM_HINT_T0);
-
-    __m256 v1 = _mm256_loadu_ps(pVect1);
-    pVect1 += 8;
-    __m256 v2 = _mm256_loadu_ps(pVect2);
-    pVect2 += 8;
-    sum256 = _mm256_add_ps(sum256, _mm256_mul_ps(v1, v2));
-
-    v1 = _mm256_loadu_ps(pVect1);
-    pVect1 += 8;
-    v2 = _mm256_loadu_ps(pVect2);
-    pVect2 += 8;
-    sum256 = _mm256_add_ps(sum256, _mm256_mul_ps(v1, v2));
+  while (pVect1 < pEnd32) {
+#if defined(__FMA__)
+    sum0 =
+        _mm256_fmadd_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2), sum0);
+    sum1 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 8),
+                           _mm256_loadu_ps(pVect2 + 8), sum1);
+    sum2 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 16),
+                           _mm256_loadu_ps(pVect2 + 16), sum2);
+    sum3 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 24),
+                           _mm256_loadu_ps(pVect2 + 24), sum3);
+#else
+    sum0 = _mm256_add_ps(
+        sum0, _mm256_mul_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2)));
+    sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 8),
+                                             _mm256_loadu_ps(pVect2 + 8)));
+    sum2 = _mm256_add_ps(sum2, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 16),
+                                             _mm256_loadu_ps(pVect2 + 16)));
+    sum3 = _mm256_add_ps(sum3, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 24),
+                                             _mm256_loadu_ps(pVect2 + 24)));
+#endif
+    pVect1 += 32;
+    pVect2 += 32;
   }
 
-  _mm256_store_ps(TmpRes, sum256);
-  float sum = TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3] + TmpRes[4] +
-              TmpRes[5] + TmpRes[6] + TmpRes[7];
+  if (pVect1 < pEnd16) {
+#if defined(__FMA__)
+    sum0 =
+        _mm256_fmadd_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2), sum0);
+    sum1 = _mm256_fmadd_ps(_mm256_loadu_ps(pVect1 + 8),
+                           _mm256_loadu_ps(pVect2 + 8), sum1);
+#else
+    sum0 = _mm256_add_ps(
+        sum0, _mm256_mul_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2)));
+    sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 8),
+                                             _mm256_loadu_ps(pVect2 + 8)));
+#endif
+  }
 
-  return 1.0f - sum;
+  __m256 sum256 =
+      _mm256_add_ps(_mm256_add_ps(sum0, sum1), _mm256_add_ps(sum2, sum3));
+  return 1.0f - ip_hsum_ps_avx(sum256);
 }
 
 #elif defined(USE_SSE)
 
 static float InnerProductSIMD16Ext(const float *pVect1, const float *pVect2,
                                    const size_t qty) {
-  float PORTABLE_ALIGN32 TmpRes[8];
-  size_t qty16 = qty / 16;
+  size_t qty16 = qty >> 4;
+  const float *pEnd1 = pVect1 + (qty16 << 4);
 
-  const float *pEnd1 = pVect1 + 16 * qty16;
-
-  __m128 v1, v2;
-  __m128 sum_prod = _mm_set1_ps(0);
+  __m128 sum0 = _mm_setzero_ps();
+  __m128 sum1 = _mm_setzero_ps();
+  __m128 sum2 = _mm_setzero_ps();
+  __m128 sum3 = _mm_setzero_ps();
 
   while (pVect1 < pEnd1) {
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
-
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
-
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
-
-    v1 = _mm_loadu_ps(pVect1);
-    pVect1 += 4;
-    v2 = _mm_loadu_ps(pVect2);
-    pVect2 += 4;
-    sum_prod = _mm_add_ps(sum_prod, _mm_mul_ps(v1, v2));
+#if defined(__FMA__)
+    sum0 = _mm_fmadd_ps(_mm_loadu_ps(pVect1), _mm_loadu_ps(pVect2), sum0);
+    sum1 =
+        _mm_fmadd_ps(_mm_loadu_ps(pVect1 + 4), _mm_loadu_ps(pVect2 + 4), sum1);
+    sum2 =
+        _mm_fmadd_ps(_mm_loadu_ps(pVect1 + 8), _mm_loadu_ps(pVect2 + 8), sum2);
+    sum3 = _mm_fmadd_ps(_mm_loadu_ps(pVect1 + 12), _mm_loadu_ps(pVect2 + 12),
+                        sum3);
+#else
+    sum0 = _mm_add_ps(sum0,
+                      _mm_mul_ps(_mm_loadu_ps(pVect1), _mm_loadu_ps(pVect2)));
+    sum1 = _mm_add_ps(
+        sum1, _mm_mul_ps(_mm_loadu_ps(pVect1 + 4), _mm_loadu_ps(pVect2 + 4)));
+    sum2 = _mm_add_ps(
+        sum2, _mm_mul_ps(_mm_loadu_ps(pVect1 + 8), _mm_loadu_ps(pVect2 + 8)));
+    sum3 = _mm_add_ps(
+        sum3, _mm_mul_ps(_mm_loadu_ps(pVect1 + 12), _mm_loadu_ps(pVect2 + 12)));
+#endif
+    pVect1 += 16;
+    pVect2 += 16;
   }
-  _mm_store_ps(TmpRes, sum_prod);
-  float sum = TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3];
 
-  return 1.0f - sum;
+  __m128 sum_prod = _mm_add_ps(_mm_add_ps(sum0, sum1), _mm_add_ps(sum2, sum3));
+  return 1.0f - ip_hsum_ps_sse(sum_prod);
 }
 
 #elif defined(USE_NEON)
