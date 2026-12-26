@@ -372,8 +372,6 @@ static float InnerProductSIMD16Ext(const float *pVect1, const float *pVect2,
     sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(_mm256_loadu_ps(pVect1 + 8),
                                              _mm256_loadu_ps(pVect2 + 8)));
 #endif
-    pVect1 += 16;
-    pVect2 += 16;
   }
 
   __m256 sum256 =

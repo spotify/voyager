@@ -181,8 +181,6 @@ static float L2SqrSIMD16Ext(const float *pVect1, const float *pVect2,
     sum0 = _mm256_add_ps(sum0, _mm256_mul_ps(diff0, diff0));
     sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(diff1, diff1));
 #endif
-    pVect1 += 16;
-    pVect2 += 16;
   }
 
   __m256 sum =
